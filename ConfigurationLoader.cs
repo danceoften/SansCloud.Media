@@ -1,4 +1,7 @@
 using System.Text.Json;
+
+namespace SansCloud.Media;
+
 // Classe dedicata al caricamento della configurazione
 public static class ConfigurationLoader
 {

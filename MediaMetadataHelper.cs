@@ -5,6 +5,8 @@ using System;
 using System.IO;
 using System.Linq;
 
+namespace SansCloud.Media;
+
 public static class MediaMetadataHelper
 {
     public static DateTime? TryGetCaptureDate(string filePath)

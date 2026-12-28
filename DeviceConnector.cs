@@ -2,6 +2,8 @@ using System;
 using System.Linq;
 using MediaDevices;
 
+namespace SansCloud.Media;
+
 public static class DeviceConnector
 {
     public static MediaDevice? FindDevice(string deviceName)

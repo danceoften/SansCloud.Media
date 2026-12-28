@@ -8,6 +8,8 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 
+namespace SansCloud.Media;
+
 public partial class FileSynchronizer
 {
     private const long DirectToDiskThresholdBytes = 50L * 1024 * 1024; // 50 MB: streaming diretto su disco

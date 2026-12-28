@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 
+namespace SansCloud.Media;
+
 public static class StateManager
 {
     private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };

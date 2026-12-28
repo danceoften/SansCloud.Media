@@ -1,4 +1,6 @@
 
+namespace SansCloud.Media;
+
 // Classi per la configurazione e lo stato, ora a livello di namespace
 public class AppConfig
 {

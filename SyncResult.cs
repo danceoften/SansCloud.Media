@@ -1,5 +1,7 @@
 using System.Threading;
 
+namespace SansCloud.Media;
+
 public class SyncResult
 {
     private int _downloadedCount;

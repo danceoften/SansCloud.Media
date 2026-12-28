@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 
+namespace SansCloud.Media;
+
 public static class ConfigWizard
 {
     private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };

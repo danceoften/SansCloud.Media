@@ -4,6 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 
+namespace SansCloud.Media;
+
 internal class Program
 {
     private const string ConfigFilePath = "config.json";

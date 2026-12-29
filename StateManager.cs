@@ -56,13 +56,29 @@ public static class StateManager
 
     public static void WriteState(string filePath, SyncState state)
     {
+        string tempPath = filePath + ".tmp";
         try
         {
+            string? dir = Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+
             string jsonString = JsonSerializer.Serialize(state, WriteOptions);
-            File.WriteAllText(filePath, jsonString);
+            File.WriteAllText(tempPath, jsonString);
+            File.Move(tempPath, filePath, overwrite: true);
         }
         catch (Exception ex)
         {
+            try
+            {
+                if (File.Exists(tempPath))
+                    File.Delete(tempPath);
+            }
+            catch
+            {
+                // Ignora errori secondari di pulizia del file temporaneo
+            }
+
             Console.WriteLine($"[FATAL] Impossibile salvare lo stato di sincronizzazione. La prossima esecuzione potrebbe riscaricare dei file. Errore: {ex.Message}");
         }
     }

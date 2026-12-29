@@ -31,8 +31,8 @@ public static class ConfigWizard
             return null;
         }
 
-        const string defaultRoot = "\\Memoria interna condivisa\\";
-        Console.Write($"Percorso radice sul dispositivo [{defaultRoot}]: ");
+        const string defaultRoot = "\\Internal shared storage\\";
+        Console.Write($"Percorso radice sul dispositivo [{defaultRoot}] (es. \\Memoria interna condivisa\\ su Android in italiano): ");
         string? deviceRoot = Console.ReadLine()?.Trim();
         if (string.IsNullOrWhiteSpace(deviceRoot))
             deviceRoot = defaultRoot;
@@ -41,7 +41,7 @@ public static class ConfigWizard
         Console.WriteLine("Premi INVIO su una riga vuota per terminare.");
         Console.WriteLine($"Esempio: {deviceRoot.TrimEnd('\\')}\\DCIM\\Camera");
 
-        var folders = new List<string>();
+        List<string> folders = [];
         while (true)
         {
             Console.Write($"Cartella {folders.Count + 1}: ");
@@ -64,7 +64,7 @@ public static class ConfigWizard
             DeviceName = deviceName,
             BaseDestinationPath = destinationPath,
             DeviceRootPath = deviceRoot,
-            ImportantFolders = folders.ToArray()
+            ImportantFolders = [.. folders]
         };
 
         try
@@ -83,40 +83,44 @@ public static class ConfigWizard
 
     private static string SelectDeviceName()
     {
-        List<MediaDevice> devices;
+        List<MediaDevice> devices = [];
         try
         {
-            devices = MediaDevice.GetDevices().ToList();
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[WARN] Impossibile rilevare i dispositivi MTP: {ex.Message}");
-            devices = new List<MediaDevice>();
-        }
+            devices = [.. MediaDevice.GetDevices()];
 
-        if (devices.Count > 0)
-        {
-            Console.WriteLine("Dispositivi MTP rilevati:");
-            for (int i = 0; i < devices.Count; i++)
+            if (devices.Count > 0)
             {
-                Console.WriteLine($"  [{i + 1}] {devices[i].FriendlyName}");
+                Console.WriteLine("Dispositivi MTP rilevati:");
+                for (int i = 0; i < devices.Count; i++)
+                {
+                    Console.WriteLine($"  [{i + 1}] {devices[i].FriendlyName}");
+                }
+
+                Console.Write($"Scegli il numero del dispositivo (1-{devices.Count}) o scrivi un nome manuale: ");
+                string? input = Console.ReadLine()?.Trim();
+                if (int.TryParse(input, out int choice) && choice >= 1 && choice <= devices.Count)
+                    return devices[choice - 1].FriendlyName;
+
+                if (!string.IsNullOrWhiteSpace(input))
+                    return input;
+
+                return string.Empty;
             }
 
-            Console.Write($"Scegli il numero del dispositivo (1-{devices.Count}) o scrivi un nome manuale: ");
-            string? input = Console.ReadLine()?.Trim();
-            if (int.TryParse(input, out int choice) && choice >= 1 && choice <= devices.Count)
-                return devices[choice - 1].FriendlyName;
-
-            if (!string.IsNullOrWhiteSpace(input))
-                return input;
-        }
-        else
-        {
             Console.WriteLine("Nessun dispositivo MTP rilevato al momento.");
             Console.Write("Inserisci il nome esatto del dispositivo (come appare in Esplora File): ");
             return Console.ReadLine()?.Trim() ?? string.Empty;
         }
-
-        return string.Empty;
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[WARN] Impossibile rilevare i dispositivi MTP: {ex.Message}");
+            Console.Write("Inserisci il nome esatto del dispositivo (come appare in Esplora File): ");
+            return Console.ReadLine()?.Trim() ?? string.Empty;
+        }
+        finally
+        {
+            foreach (var device in devices)
+                device.Dispose();
+        }
     }
 }

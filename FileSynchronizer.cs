@@ -1,5 +1,6 @@
 using MediaDevices;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -9,6 +10,11 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 
 namespace SansCloud.Media;
+
+public sealed record class DestinationReady(string Path);
+public sealed record class DestinationError(string Message);
+
+public union DestinationCheckResult(DestinationReady, DestinationError);
 
 public partial class FileSynchronizer
 {
@@ -20,7 +26,7 @@ public partial class FileSynchronizer
 
     private readonly AppConfig _config;
     private readonly MediaDevice _device;
-    private readonly HashSet<string> _createdDirs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _createdDirs = new(StringComparer.OrdinalIgnoreCase);
 
     public FileSynchronizer(AppConfig config, MediaDevice device)
     {
@@ -28,20 +34,67 @@ public partial class FileSynchronizer
         _device = device;
     }
 
+    public static DestinationCheckResult EnsureDestinationReady(string baseDestinationPath)
+    {
+        if (string.IsNullOrWhiteSpace(baseDestinationPath))
+            return new DestinationError("Percorso di destinazione vuoto o non valido.");
+
+        try
+        {
+            string fullPath = Path.GetFullPath(baseDestinationPath);
+            string? root = Path.GetPathRoot(fullPath);
+
+            if (!string.IsNullOrEmpty(root) && !Directory.Exists(root))
+            {
+                return new DestinationError(
+                    $"Unità o radice di destinazione non trovata: '{root}'. Verificare che il disco sia collegato.");
+            }
+
+            if (!Directory.Exists(fullPath))
+            {
+                Directory.CreateDirectory(fullPath);
+                WriteColored($"[INFO] Cartella di destinazione creata: {fullPath}", ConsoleColor.Cyan);
+            }
+
+            return new DestinationReady(fullPath);
+        }
+        catch (Exception ex)
+        {
+            return new DestinationError(
+                $"Impossibile accedere o creare la cartella di destinazione '{baseDestinationPath}': {ex.Message}");
+        }
+    }
+
     public async Task<SyncResult> Run(SyncState syncState, string stateFilePath, DateTime syncStartTime)
     {
         var result = new SyncResult();
-        string baseDestinationPath = _config.BaseDestinationPath;
+        var trace = new SyncTrace();
+        string baseDestinationPath = Path.GetFullPath(_config.BaseDestinationPath);
         // Normalizza: rimuove eventuale slash finale per rendere Substring deterministico
         string deviceRootPath = _config.DeviceRootPath.TrimEnd('\\');
 
         foreach (var folder in _config.ImportantFolders)
         {
+            if (!folder.StartsWith(deviceRootPath, StringComparison.OrdinalIgnoreCase) ||
+                (folder.Length > deviceRootPath.Length && folder[deviceRootPath.Length] != '\\'))
+            {
+                WriteColored(
+                    $"[ERROR] Cartella '{folder}' non valida: deve iniziare con DeviceRootPath '{deviceRootPath}'.",
+                    ConsoleColor.Red);
+                result.IncrementError();
+                continue;
+            }
+
             DateTime folderLastSync = StateManager.GetFolderLastSync(syncState, folder);
+            DateTime folderLastSyncLocal = folderLastSync == DateTime.MinValue
+                ? DateTime.MinValue
+                : folderLastSync.ToLocalTime();
+
             string label = folderLastSync == DateTime.MinValue
                 ? "da zero (nuova cartella)"
-                : $"da {folderLastSync.ToLocalTime()}";
+                : $"da {folderLastSyncLocal}";
             Console.WriteLine($"\n--- Scansione cartella: {folder} ({label}) ---");
+            var folderTrace = trace.StartFolder();
 
             var channel = Channel.CreateBounded<WriteWorkItem>(new BoundedChannelOptions(WriteChannelCapacity)
             {
@@ -52,19 +105,35 @@ public partial class FileSynchronizer
 
             int folderErrors = 0;
             bool deviceDisconnected = false;
+            int fatalWriteFlag = 0;
+            using var folderCts = new CancellationTokenSource();
 
-            Task writerTask = ProcessWriteChannelAsync(channel.Reader, result, () => Interlocked.Increment(ref folderErrors));
+            Task writerTask = ProcessWriteChannelAsync(
+                channel.Reader,
+                result,
+                () => Interlocked.Increment(ref folderErrors),
+                () =>
+                {
+                    if (Interlocked.Exchange(ref fatalWriteFlag, 1) == 0)
+                        folderCts.Cancel();
+                });
 
             try
             {
                 string localFolderPath = GetDestinationPath(folder, deviceRootPath, baseDestinationPath);
+                long idxStart = SyncTrace.StartTimer();
                 Dictionary<string, long> localFiles = BuildLocalFileIndex(localFolderPath);
+                folderTrace.RecordLocalIndex(idxStart, localFiles.Count);
 
                 // Enumera solo path stringa: nessun metadato MTP, massima velocità
                 var filePaths = _device.EnumerateFiles(folder, "*.*", SearchOption.AllDirectories);
 
                 foreach (var filePath in filePaths)
                 {
+                    if (folderCts.IsCancellationRequested)
+                        break;
+
+                    folderTrace.IncrementSeen();
                     string relativePath = string.Empty;
                     try
                     {
@@ -75,25 +144,33 @@ public partial class FileSynchronizer
                         relativePath = GetRelativePath(filePath, deviceRootPath);
                         string destinationFilePath = Path.Combine(baseDestinationPath, relativePath);
 
-                        // FILTRO 1 (solo nome, zero MTP): se la data nel nome ha ora confronta timestamp completo,
-                        // altrimenti confronta solo .Date per non perdere file con sola data (es. IMG-YYYYMMDD-WAxxxx)
+                        // FILTRO 1 (solo nome, zero MTP): data nel nome in ora locale (coerente con Android/EXIF).
+                        // Se ha ora confronta in UTC; altrimenti confronta solo .Date locale per non perdere file dello stesso giorno.
                         var parsedNameTime = GetTimeFromFileName(filePath);
                         if (parsedNameTime.HasValue)
                         {
                             bool isOlder = parsedNameTime.Value.HasTime
-                                ? parsedNameTime.Value.Time < folderLastSync
-                                : parsedNameTime.Value.Time.Date < folderLastSync.Date;
+                                ? parsedNameTime.Value.Time.ToUniversalTime() < folderLastSync
+                                : parsedNameTime.Value.Time.Date < folderLastSyncLocal.Date;
                             if (isOlder)
+                            {
+                                folderTrace.IncrementFilter1Skipped();
                                 continue;
+                            }
                         }
 
                         // FILTRO 2 (indice locale in memoria): file già presente senza data nel nome → scarta silenziosamente
                         bool existsLocally = localFiles.TryGetValue(destinationFilePath, out long localLength);
                         if (!parsedNameTime.HasValue && existsLocally)
+                        {
+                            folderTrace.IncrementFilter2Skipped();
                             continue;
+                        }
 
                         // Da qui in poi serve GetFileInfo: recupera metadati MTP solo per i file candidati
+                        long infoStart = SyncTrace.StartTimer();
                         var file = _device.GetFileInfo(filePath);
+                        folderTrace.RecordGetFileInfo(infoStart);
 
                         // REGOLA 1 fallback: nessuna data nel nome → usa LastWriteTime
                         if (!parsedNameTime.HasValue && file.LastWriteTime.HasValue)
@@ -114,20 +191,42 @@ public partial class FileSynchronizer
                         }
 
                         DateTime? targetTime = parsedNameTime?.Time;
+                        bool targetHasTime = parsedNameTime?.HasTime ?? false;
 
                         // File grandi (>= 50 MB): streaming diretto su file temporaneo senza passare per la RAM
                         if (remoteLength >= DirectToDiskThresholdBytes)
                         {
-                            DownloadDirectlyToDisk(filePath, destinationFilePath, targetTime);
-                            if (isOverwrite)
+                            try
                             {
-                                WriteColored($"[OVERWRITE] {relativePath}", ConsoleColor.Yellow);
-                                result.IncrementOverwrite();
+                                long dlStart = SyncTrace.StartTimer();
+                                var (finalRelativePath, metaSuffix) = DownloadDirectlyToDisk(
+                                    filePath,
+                                    destinationFilePath,
+                                    relativePath,
+                                    targetTime,
+                                    targetHasTime);
+                                folderTrace.RecordDownload(dlStart, remoteLength);
+                                if (isOverwrite)
+                                {
+                                    WriteColored($"[OVERWRITE] {finalRelativePath}{metaSuffix}", ConsoleColor.Yellow);
+                                    result.IncrementOverwrite();
+                                }
+                                else
+                                {
+                                    WriteColored($"[DOWNLOAD] {finalRelativePath}{metaSuffix}", ConsoleColor.Green);
+                                    result.IncrementDownloaded();
+                                }
                             }
-                            else
+                            catch (Exception writeEx) when (IsFatalWriteError(writeEx))
                             {
-                                WriteColored($"[DOWNLOAD] {relativePath}", ConsoleColor.Green);
-                                result.IncrementDownloaded();
+                                WriteColored(
+                                    $"[FATAL] Errore critico di scrittura su '{destinationFilePath}': {writeEx.Message}. Interruzione.",
+                                    ConsoleColor.Red);
+                                result.IncrementError();
+                                Interlocked.Increment(ref folderErrors);
+                                Interlocked.Exchange(ref fatalWriteFlag, 1);
+                                folderCts.Cancel();
+                                break;
                             }
                             continue;
                         }
@@ -139,7 +238,9 @@ public partial class FileSynchronizer
                         var memoryStream = new MemoryStream(initialCapacity);
                         try
                         {
+                            long dlStart = SyncTrace.StartTimer();
                             _device.DownloadFile(filePath, memoryStream);
+                            folderTrace.RecordDownload(dlStart, remoteLength);
                             memoryStream.Position = 0;
 
                             var item = new WriteWorkItem(
@@ -147,9 +248,15 @@ public partial class FileSynchronizer
                                 relativePath,
                                 memoryStream,
                                 targetTime,
+                                targetHasTime,
                                 isOverwrite);
 
-                            await channel.Writer.WriteAsync(item);
+                            await channel.Writer.WriteAsync(item, folderCts.Token);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            memoryStream.Dispose();
+                            break;
                         }
                         catch
                         {
@@ -196,8 +303,11 @@ public partial class FileSynchronizer
                 await writerTask;
             }
 
+            bool fatalWriteError = Volatile.Read(ref fatalWriteFlag) != 0;
+            trace.FinishFolder(folderTrace, folder, WriteColored);
+
             // Checkpoint per cartella: salva subito su disco se completata senza errori
-            if (!deviceDisconnected && Volatile.Read(ref folderErrors) == 0)
+            if (!deviceDisconnected && !fatalWriteError && Volatile.Read(ref folderErrors) == 0)
             {
                 syncState.LastSyncByFolder[folder] = syncStartTime;
                 StateManager.WriteState(stateFilePath, syncState);
@@ -208,38 +318,62 @@ public partial class FileSynchronizer
                 WriteColored($"[WARN] Errori in '{folder}': checkpoint NON aggiornato.", ConsoleColor.Yellow);
             }
 
-            if (deviceDisconnected)
+            if (deviceDisconnected || fatalWriteError)
+            {
+                trace.PrintSummary(WriteColored);
                 return result;
+            }
         }
 
+        trace.PrintSummary(WriteColored);
         return result;
     }
 
-    private async Task ProcessWriteChannelAsync(ChannelReader<WriteWorkItem> reader, SyncResult result, Action onError)
+    private async Task ProcessWriteChannelAsync(
+        ChannelReader<WriteWorkItem> reader,
+        SyncResult result,
+        Action onError,
+        Action onFatalWriteError)
     {
         await foreach (var item in reader.ReadAllAsync())
         {
             try
             {
                 WriteStreamToDiskAtomic(item.DestinationPath, item.Stream);
-                ApplyFileTimestamps(item.DestinationPath, item.TargetTime);
+                var (finalRelativePath, metaSuffix) = FinalizeMediaFile(
+                    item.DestinationPath,
+                    item.RelativePath,
+                    item.TargetTime,
+                    item.TargetHasTime);
 
                 if (item.IsOverwrite)
                 {
-                    WriteColored($"[OVERWRITE] {item.RelativePath}", ConsoleColor.Yellow);
+                    WriteColored($"[OVERWRITE] {finalRelativePath}{metaSuffix}", ConsoleColor.Yellow);
                     result.IncrementOverwrite();
                 }
                 else
                 {
-                    WriteColored($"[DOWNLOAD] {item.RelativePath}", ConsoleColor.Green);
+                    WriteColored($"[DOWNLOAD] {finalRelativePath}{metaSuffix}", ConsoleColor.Green);
                     result.IncrementDownloaded();
                 }
             }
             catch (Exception writeEx)
             {
-                WriteColored($"[ERROR] Scrittura fallita per {item.DestinationPath}: {writeEx.Message}", ConsoleColor.Red);
-                result.IncrementError();
-                onError();
+                if (IsFatalWriteError(writeEx))
+                {
+                    WriteColored(
+                        $"[FATAL] Errore critico di scrittura per {item.DestinationPath}: {writeEx.Message}. Interruzione.",
+                        ConsoleColor.Red);
+                    result.IncrementError();
+                    onError();
+                    onFatalWriteError();
+                }
+                else
+                {
+                    WriteColored($"[ERROR] Scrittura fallita per {item.DestinationPath}: {writeEx.Message}", ConsoleColor.Red);
+                    result.IncrementError();
+                    onError();
+                }
             }
             finally
             {
@@ -248,7 +382,12 @@ public partial class FileSynchronizer
         }
     }
 
-    private void DownloadDirectlyToDisk(string deviceFilePath, string destinationPath, DateTime? targetTime)
+    private (string FinalRelativePath, string MetadataSuffix) DownloadDirectlyToDisk(
+        string deviceFilePath,
+        string destinationPath,
+        string relativePath,
+        DateTime? targetTime,
+        bool targetHasTime)
     {
         EnsureParentDirectory(destinationPath);
         string tempPath = destinationPath + ".tmp";
@@ -261,7 +400,7 @@ public partial class FileSynchronizer
             }
 
             File.Move(tempPath, destinationPath, overwrite: true);
-            ApplyFileTimestamps(destinationPath, targetTime);
+            return FinalizeMediaFile(destinationPath, relativePath, targetTime, targetHasTime);
         }
         catch
         {
@@ -294,22 +433,100 @@ public partial class FileSynchronizer
     private void EnsureParentDirectory(string filePath)
     {
         string? dir = Path.GetDirectoryName(filePath);
-        if (dir == null)
+        if (string.IsNullOrEmpty(dir))
             return;
 
-        if (_createdDirs.Add(dir))
+        if (!_createdDirs.ContainsKey(dir))
+        {
             Directory.CreateDirectory(dir);
+            _createdDirs.TryAdd(dir, 0);
+        }
     }
 
-    private static void ApplyFileTimestamps(string filePath, DateTime? fallbackTime)
+    private (string FinalRelativePath, string MetadataSuffix) FinalizeMediaFile(
+        string filePath,
+        string relativePath,
+        DateTime? fallbackTime,
+        bool fallbackHasTime)
     {
-        // Preferisce la data di scatto EXIF/QuickTime; se assente usa la data estratta dal nome file
-        DateTime? effectiveTime = MediaMetadataHelper.TryGetCaptureDate(filePath) ?? fallbackTime;
-        if (!effectiveTime.HasValue)
-            return;
+        // Unica lettura metadati per file: data di scatto EXIF/QuickTime + modello fotocamera + GPS
+        MediaMetadata metadata = MediaMetadataHelper.ReadMetadata(filePath);
+        DateTime? effectiveTime = metadata.CaptureDate ?? fallbackTime;
+        string finalRelativePath = relativePath;
 
-        File.SetLastWriteTime(filePath, effectiveTime.Value);
-        File.SetCreationTime(filePath, effectiveTime.Value);
+        if (_config.EnableSmartRenaming)
+        {
+            DateTime? renameTime = metadata.CaptureDate ?? (fallbackHasTime ? fallbackTime : null);
+            if (renameTime.HasValue)
+            {
+                string renamedPath = ApplySmartRename(filePath, renameTime.Value);
+                if (!string.Equals(renamedPath, filePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    string? relDir = Path.GetDirectoryName(relativePath);
+                    string newName = Path.GetFileName(renamedPath);
+                    finalRelativePath = string.IsNullOrEmpty(relDir)
+                        ? newName
+                        : Path.Combine(relDir, newName);
+                    filePath = renamedPath;
+                }
+            }
+        }
+
+        if (effectiveTime.HasValue)
+        {
+            File.SetLastWriteTime(filePath, effectiveTime.Value);
+            File.SetCreationTime(filePath, effectiveTime.Value);
+        }
+
+        return (finalRelativePath, metadata.FormatLogSuffix());
+    }
+
+    private static readonly HashSet<string> PreservedModeTags =
+        [with(StringComparer.OrdinalIgnoreCase), "HDR", "PORTRAIT", "NIGHT", "PANO"];
+
+    private static string? ExtractPreservedTag(string currentPath)
+    {
+        string nameWithoutExt = Path.GetFileNameWithoutExtension(currentPath);
+        foreach (string token in nameWithoutExt.Split(['_', '-', ' '], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (PreservedModeTags.Contains(token))
+                return token.ToUpperInvariant();
+        }
+        return null;
+    }
+
+    private static string ApplySmartRename(string currentPath, DateTime captureTime)
+    {
+        string? dir = Path.GetDirectoryName(currentPath);
+        if (string.IsNullOrEmpty(dir))
+            return currentPath;
+
+        string ext = Path.GetExtension(currentPath).ToLowerInvariant();
+        string? tag = ExtractPreservedTag(currentPath);
+        string tagSuffix = tag is null ? string.Empty : $"_{tag}";
+        string baseName = $"{captureTime.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture)}{tagSuffix}";
+        string candidate = Path.Combine(dir, $"{baseName}{ext}");
+
+        if (string.Equals(candidate, currentPath, StringComparison.OrdinalIgnoreCase))
+            return currentPath;
+
+        long currentLength = new FileInfo(currentPath).Length;
+        int suffix = 1;
+        while (File.Exists(candidate))
+        {
+            if (new FileInfo(candidate).Length == currentLength)
+            {
+                // Stessa dimensione di un file già rinominato: evita duplicati
+                TryDeleteFile(currentPath);
+                return candidate;
+            }
+
+            candidate = Path.Combine(dir, $"{baseName}_{suffix}{ext}");
+            suffix++;
+        }
+
+        File.Move(currentPath, candidate);
+        return candidate;
     }
 
     private static void TryDeleteFile(string path)
@@ -341,14 +558,21 @@ public partial class FileSynchronizer
     private static Dictionary<string, long> BuildLocalFileIndex(string localFolderPath)
     {
         var index = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        if (!Directory.Exists(localFolderPath))
+        var dirInfo = new DirectoryInfo(localFolderPath);
+        if (!dirInfo.Exists)
             return index;
 
-        foreach (var path in Directory.EnumerateFiles(localFolderPath, "*", SearchOption.AllDirectories))
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true
+        };
+
+        foreach (var file in dirInfo.EnumerateFiles("*", options))
         {
             try
             {
-                index[path] = new FileInfo(path).Length;
+                index[file.FullName] = file.Length;
             }
             catch
             {
@@ -368,6 +592,23 @@ public partial class FileSynchronizer
         return false;
     }
 
+    private static bool IsFatalWriteError(Exception ex)
+    {
+        if (ex is DirectoryNotFoundException)
+            return true;
+
+        if (ex is IOException io)
+        {
+            return io.HResult == unchecked((int)0x80070070)  // ERROR_DISK_FULL
+                || io.HResult == unchecked((int)0x80070027)  // ERROR_HANDLE_DISK_FULL
+                || io.HResult == unchecked((int)0x80070003)  // ERROR_PATH_NOT_FOUND
+                || io.HResult == unchecked((int)0x80070015)  // ERROR_NOT_READY
+                || io.HResult == unchecked((int)0x80070037); // ERROR_DEV_NOT_EXIST
+        }
+
+        return false;
+    }
+
     private static (DateTime Time, bool HasTime)? GetTimeFromFileName(string filePath)
     {
         // Opera su nameWithoutExt per evitare che l'estensione sposti gli indici
@@ -382,18 +623,17 @@ public partial class FileSynchronizer
             dateString,
             "yyyyMMdd",
             CultureInfo.InvariantCulture,
-            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
+            DateTimeStyles.AssumeLocal);
 
-        // Cerca HHMMSS dopo la data, tutto sullo stesso nameWithoutExt
-        int searchFromIndex = dateMatch.Index + dateMatch.Length;
-        if (nameWithoutExt.Length > searchFromIndex)
+        // Cerca HHMMSS adiacente alla data (opzionale '_' o '-', supporta millisecondi finali come 181419167)
+        ReadOnlySpan<char> rest = nameWithoutExt.AsSpan(dateMatch.Index + dateMatch.Length);
+        if (!rest.IsEmpty && (rest[0] == '_' || rest[0] == '-'))
+            rest = rest[1..];
+
+        if (rest.Length >= 6 &&
+            TimeSpan.TryParseExact(rest[..6], "HHmmss", CultureInfo.InvariantCulture, out TimeSpan parsedTime))
         {
-            var timeMatch = TimeRegex().Match(nameWithoutExt.AsSpan(searchFromIndex).ToString());
-            if (timeMatch.Success &&
-                TimeSpan.TryParseExact(timeMatch.Groups[1].Value, "HHmmss", CultureInfo.InvariantCulture, out TimeSpan parsedTime))
-            {
-                return (parsedDate.Add(parsedTime), true);
-            }
+            return (parsedDate.Add(parsedTime), true);
         }
 
         return (parsedDate, false);
@@ -412,13 +652,11 @@ public partial class FileSynchronizer
     [GeneratedRegex(@"(20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))")]
     private static partial Regex DateRegex();
 
-    [GeneratedRegex(@"(\d{6})")]
-    private static partial Regex TimeRegex();
-
     private sealed record WriteWorkItem(
         string DestinationPath,
         string RelativePath,
         MemoryStream Stream,
         DateTime? TargetTime,
+        bool TargetHasTime,
         bool IsOverwrite);
 }

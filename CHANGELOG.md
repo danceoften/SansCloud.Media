@@ -13,6 +13,7 @@ All notable changes to this project will be documented in this file.
 - **Non-zero exit codes:** `Program.Main` now returns `Task<int>` (`0` on success, `1` on config, destination, device, or sync errors).
 
 ### Changed
+- **Branding & repository alignment (`SansCloud.Media`):** renamed GitHub repository `danceoften/SansCloud` → `danceoften/SansCloud.Media`, updated banner motto (`YOUR Media. YOUR MACHINE.`) and filename (`SansCloud.svg` → `SansCloud.Media.svg`), updated `README.md` header/image link, printed motto at startup in `Program.cs`, and aligned GitHub About metadata (`Discussions: ON`, description, and topics).
 - **Upgraded to .NET 11 / C# 15 (`net11.0-windows`):** updated `SansCloud.Media.csproj`, `Properties/PublishProfiles/win-x64.pubxml`, `.github/workflows/release.yml`, and `README.md`.
 - Adopted targeted C# 15 features (`union` types with exhaustive `switch` expressions and collection expressions).
 - **Filename timestamp timezone:** `GetTimeFromFileName` now parses Android filename dates as local time (`DateTimeStyles.AssumeLocal`) to match EXIF/QuickTime timestamps, converting to UTC when comparing against checkpoints.

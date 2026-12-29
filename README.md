@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="SansCloud.svg" alt="SansCloud.Media — Your Media. Your Machine." width="640" />
+  <img src="SansCloud.Media.svg" alt="SansCloud.Media — Your Media. Your Machine." width="640" />
 </p>
 
 # SansCloud.Media — Android File Synchronizer

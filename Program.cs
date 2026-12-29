@@ -11,6 +11,9 @@ internal class Program
 
     private static async Task<int> Main(string[] args)
     {
+        Console.WriteLine("SansCloud.Media — Your Media. Your Machine.");
+        Console.WriteLine();
+
         string baseDir = ResolveAppDirectory();
         string configFilePath = Path.Combine(baseDir, ConfigFileName);
         string stateFilePath = Path.Combine(baseDir, StateFileName);

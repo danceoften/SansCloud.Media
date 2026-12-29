@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="SansCloud.svg" alt="SansCloud — Your files. Your machine." width="640" />
+  <img src="SansCloud.svg" alt="SansCloud.Media — Your Media. Your Machine." width="640" />
 </p>
 
-# SansCloud — Android File Synchronizer
+# SansCloud.Media — Android File Synchronizer
 
 C# console application that synchronizes files from an Android device (connected via MTP) to a local folder on a Windows PC. It downloads only new files since the last run, preserves the folder structure and original metadata (EXIF/GPS/camera), and sets filesystem timestamps from EXIF/QuickTime capture dates (falling back to the date in the filename).
 

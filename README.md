@@ -75,8 +75,8 @@ All `DateTime` values are normalized to UTC:
 
 ### 1. Prerequisites
 
-*   **Windows PC** *(Windows-only: targets `net10.0-windows` and uses Windows Portable Devices / WPD COM APIs via `MediaDevices`)*.
-*   .NET 10 SDK (`net10.0-windows`) if building from source.
+*   **Windows PC** *(Windows-only: targets `net11.0-windows` and uses Windows Portable Devices / WPD COM APIs via `MediaDevices`)*.
+*   .NET 11 SDK (`net11.0-windows`, C# 15) if building from source.
 *   Android device connected via USB in "File Transfer" (MTP) mode.
 
 ### 2. Configuration
@@ -114,7 +114,7 @@ dotnet run
 dotnet publish -p:PublishProfile=win-x64
 ```
 
-The self-contained single-file executable is generated in `bin\Release\net10.0-windows\win-x64\publish\`.
+The self-contained single-file executable is generated in `bin\Release\net11.0-windows\win-x64\publish\`.
 
 ### 6. Operational Notes
 

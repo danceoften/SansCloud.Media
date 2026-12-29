@@ -4,7 +4,30 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Smart renaming (`TODO #1`):** renames downloaded files to `YYYY-MM-DD_HH-MM-SS[_TAG].<ext>` (lowercase extension, preserving known tags such as `HDR`, `PORTRAIT`, `NIGHT`, `PANO`) using EXIF/QuickTime capture time (or filename date when it includes a time component). On name collision, deduplicates if the existing file has the exact same byte length; otherwise appends `_1`, `_2`, ... Controlled via `AppConfig.EnableSmartRenaming` (default `true`).
+- **GPS & camera model logging (`TODO #3`):** `MediaMetadataHelper.ReadMetadata` extracts `Make`/`Model` and GPS coordinates in a single metadata read and appends them to `[DOWNLOAD]` / `[OVERWRITE]` console logs when present.
+- **DEBUG-only tracing and metrics (`SyncTrace.cs`):** uses `[Conditional("DEBUG")]` / `#if DEBUG` and `Stopwatch` timestamps to print per-folder and total metrics (`localIndex`, MTP `seen`, Filter 1/2 skips, `GetFileInfo` count/time, download count/MB/time) in `DarkGray` during Debug builds, with zero runtime overhead in Release builds.
+- **Upfront destination check (`FileSynchronizer.EnsureDestinationReady`):** verifies that the root drive of `BaseDestinationPath` exists before connecting over MTP, automatically creates the final folder if missing on an available drive, and returns a C# 15 `union DestinationCheckResult`.
+- **Configuration validation (`ConfigurationLoader.Validate`):** validates required fields (`DeviceName`, `BaseDestinationPath`, `DeviceRootPath`, `ImportantFolders`) and returns a C# 15 `union ConfigLoadResult`.
+- **Non-zero exit codes:** `Program.Main` now returns `Task<int>` (`0` on success, `1` on config, destination, device, or sync errors).
+
 ### Changed
+- **Upgraded to .NET 11 / C# 15 (`net11.0-windows`):** updated `SansCloud.Media.csproj`, `Properties/PublishProfiles/win-x64.pubxml`, `.github/workflows/release.yml`, and `README.md`.
+- Adopted targeted C# 15 features (`union` types with exhaustive `switch` expressions and collection expressions).
+- **Filename timestamp timezone:** `GetTimeFromFileName` now parses Android filename dates as local time (`DateTimeStyles.AssumeLocal`) to match EXIF/QuickTime timestamps, converting to UTC when comparing against checkpoints.
+- **Optimized `BuildLocalFileIndex`:** switched from `Directory.EnumerateFiles` + `new FileInfo(path).Length` to `DirectoryInfo.EnumerateFiles("*", EnumerationOptions)` so Windows reads file sizes directly during directory enumeration (`IgnoreInaccessible = true`).
+- Replaced `TimeRegex` (`(\d{6})`) with zero-allocation `ReadOnlySpan<char>` parsing requiring `HHmmss` immediately after the date (supporting optional `_`/`-` and trailing milliseconds).
+- Resolved `config.json` and `sync_state.json` from the same directory (checking CWD first, then `AppContext.BaseDirectory`), and removed `CopyToOutputDirectory` for `config.json` from `SansCloud.Media.csproj`.
+- Case-insensitive `DeviceName` matching and proper disposal of unselected `MediaDevice` instances in `DeviceConnector.cs` and `ConfigWizard.cs`.
+- Aligned default `DeviceRootPath` in `ConfigWizard.cs` to `\Internal shared storage\` (with Italian Android example note).
+- Cleaned legacy executables from `bin/` (`SansCloud.exe`, `test01.exe`) and rebuilt on `net11.0-windows`.
+
+### Fixed
+- Fixed `_createdDirs` caching order so directories are recorded only *after* `Directory.CreateDirectory` succeeds, using thread-safe `ConcurrentDictionary`.
+- Aborts the MTP producer loop via `CancellationTokenSource` when the writer channel or large-file streaming hits a fatal disk error (`DirectoryNotFoundException`, disk full/not ready/device removed).
+- Made `StateManager.WriteState` atomic (`.tmp` → `File.Move` with overwrite and `.tmp` cleanup on failure).
+- Validated that every `ImportantFolders` entry starts with `DeviceRootPath` before scanning.
 - Renamed `todo.txt` to `TODO.md` and formatted it as GitHub Flavored Markdown with checklists.
 - Translated `README.md`, `CHANGELOG.md`, and `todo.txt` to English only, added Windows-only prerequisite details, and added a note in `README.md` stating that parts of the project were vibecoded.
 

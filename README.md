@@ -54,7 +54,7 @@ The regex validates year (`20xx`), month (`01-12`), and day (`01-31`) before par
 
 All `DateTime` values are normalized to UTC:
 *   Timestamps read from `sync_state.json` are forced to `DateTimeKind.Utc` after deserialization.
-*   Dates extracted from filenames use `DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal`.
+*   Dates extracted from filenames use `DateTimeStyles.AssumeLocal` (matching EXIF/QuickTime local timestamps) and are converted to UTC when compared against checkpoints.
 *   `MediaFileInfo.LastWriteTime` (always `Unspecified`) is converted with `DateTime.SpecifyKind(..., DateTimeKind.Utc)`.
 
 ## Project Structure
@@ -66,7 +66,7 @@ All `DateTime` values are normalized to UTC:
 *   `ConfigurationLoader.cs`: Reads and deserializes `config.json`.
 *   `StateManager.cs`: Reads and writes `sync_state.json` with UTC normalization.
 *   `DeviceConnector.cs`: Discovers and connects to the Android device over MTP.
-*   `SansCloud.svg`, `SansCloud-icon.svg`, `SansCloud.ico`: Repository banner and Windows executable icon.
+*   `SansCloud.Media.svg`, `SansCloud-icon.svg`, `SansCloud.ico`: Repository banner and Windows executable icon.
 *   `AppConfig.cs`, `SyncState.cs`, `SyncResult.cs`: DTOs for configuration, state, and sync counters.
 *   `config.json`: Local user configuration file (gitignored).
 *   `sync_state.json`: Auto-generated state file with per-folder UTC checkpoints (gitignored).
@@ -129,4 +129,28 @@ MIT — see [LICENSE](LICENSE).
 
 ## Note
 
-Parts of this project were vibecoded with AI assistance.
+Built with AI assistance; design, review and verification by the author.
+
+---
+---
+
+# SansCloud.Media — Sincronizzatore File Android (Italiano)
+
+Applicazione console C# che sincronizza i file da un dispositivo Android (collegato via MTP/USB) verso una cartella locale su PC Windows. Scarica solo i file nuovi dall'ultima esecuzione, mantiene la struttura delle cartelle e i metadati originali (EXIF/GPS/fotocamera), e imposta le date del filesystem dalla data di scatto EXIF/QuickTime (o, in mancanza, dalla data nel nome del file).
+
+## Caratteristiche principali
+
+- **Sincronizzazione incrementale per cartella:** ogni cartella salva il proprio checkpoint UTC in `LastSyncByFolder` dentro `sync_state.json`.
+- **Configurazione esterna e wizard interattivo:** impostazioni in `config.json`; al primo avvio senza file si avvia un wizard guidato in console.
+- **Preservazione cartelle e metadati:** copia bit-for-bit senza ricodifica; scritture atomiche tramite file `.tmp` e pipeline asincrona con `Channel`.
+- **Affidabilità USB:** i file `>= 50 MB` vengono scritti in streaming diretto su disco; in caso di disconnessione USB i file già in coda vengono comunque completati.
+
+## Avvio rapido
+
+- **Prerequisiti:** Windows (usa WPD/MTP), .NET 11 SDK se compilato da sorgente, smartphone Android collegato in modalità *Trasferimento file (MTP)*.
+- **Esecuzione da sorgente:** `dotnet run`
+- **Build eseguibile standalone (`win-x64`):** `dotnet publish -p:PublishProfile=win-x64`
+
+## Licenza
+
+MIT — vedi [LICENSE](LICENSE).
